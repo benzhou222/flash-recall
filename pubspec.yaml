@@ -1,0 +1,49 @@
+name: flash_recall
+description: "A spaced repetition learning app for reviewing key points."
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.8.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  cupertino_icons: ^1.0.8
+  
+  # Local storage
+  hive: ^2.2.3
+  hive_flutter: ^1.1.0
+  
+  # State management
+  flutter_riverpod: ^2.5.1
+
+  # Image handling
+  image_picker: ^1.1.2
+  file_picker: ^8.0.0
+  
+  # UUID generation
+  uuid: ^4.4.0
+  
+  # Date formatting
+  intl: ^0.19.0
+  path_provider: ^2.1.2
+  path: ^1.9.0
+  
+  # ZIP archive for export/import
+  archive: ^3.4.10
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+  flutter_lints: ^6.0.0
+  hive_generator: ^2.0.1
+  build_runner: ^2.4.8
+
+flutter:
+  uses-material-design: true
+  
+  assets:
+    - assets/
