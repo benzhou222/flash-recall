@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:path/path.dart' as path;
+import 'package:path_provider/path_provider.dart';
 import '../providers/notes_provider.dart';
 import '../providers/theme_provider.dart';
 import '../providers/export_provider.dart';
@@ -21,6 +23,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   double _growthMultiplier = 2.0;
   int _dailyGoal = 20;
   bool _calendarDayScheduling = false;
+
+  // FilePicker's mobile saveFile can only hand the whole archive to the
+  // platform as bytes (Dart heap plus a second copy on the Java heap),
+  // which OOM-crashes the app for large backups. Above this size the
+  // export is stream-copied to the app's external storage directory
+  // instead, where memory stays flat.
+  static const int _mobileTransferLimitBytes = 64 * 1024 * 1024;
 
   StorageService get _storage => ref.read(storageServiceProvider);
 
@@ -112,9 +121,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
   }
 
-  /// Mobile: FilePicker's saveFile requires the full bytes (there is no
-  /// path-based write), so stream the ZIP to a temporary file first and read
-  /// it back once. Peak memory stays at one copy of the archive.
+  /// Mobile export. Small backups keep the "choose save location" flow;
+  /// large ones bypass the in-memory byte transfer entirely and are
+  /// stream-copied to the app's external storage directory instead.
   Future<void> _exportToMobile(String fileName) async {
     _showExportLoadingDialog();
 
@@ -122,18 +131,41 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final errorMessage = ref.read(exportProvider).errorMessage;
 
     if (!mounted) return;
-    // Dismiss the loading dialog before showing the error, otherwise the
-    // non-dismissible spinner stays stacked on top of the error dialog.
-    Navigator.of(context).pop();
 
     if (tempPath == null) {
+      // Dismiss the loading dialog before showing the error, otherwise the
+      // non-dismissible spinner stays stacked on top of the error dialog.
+      Navigator.of(context).pop();
       _showExportErrorDialog(errorMessage ?? '导出失败');
       return;
     }
 
+    final tempFile = File(tempPath);
+    final size = await tempFile.length();
+    if (!mounted) return;
+
+    if (size > _mobileTransferLimitBytes) {
+      final savedPath =
+          await _copyBackupToExternalStorage(tempFile.path, fileName);
+      await _deleteFileQuietly(tempPath);
+
+      if (!mounted) return;
+      Navigator.of(context).pop();
+
+      if (savedPath == null) {
+        _showExportErrorDialog('备份导出失败：无法写入外部存储');
+      } else {
+        ref.read(exportProvider.notifier).setLastExportPath(savedPath);
+        _showLargeBackupSavedDialog(savedPath, size);
+      }
+      return;
+    }
+
+    Navigator.of(context).pop();
+
     String? savedPath;
     try {
-      final bytes = await File(tempPath).readAsBytes();
+      final bytes = await tempFile.readAsBytes();
       savedPath = await FilePicker.platform.saveFile(
         dialogTitle: '选择备份保存位置',
         fileName: fileName,
@@ -152,6 +184,40 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     if (savedPath != null) {
       ref.read(exportProvider.notifier).setLastExportPath(savedPath);
       _showExportSuccessDialog(savedPath);
+    }
+  }
+
+  /// Streams [sourcePath] into the app's external storage directory in 64 KB
+  /// chunks so memory stays flat regardless of the archive size. Returns the
+  /// target path, or null on failure (a partial target is removed).
+  Future<String?> _copyBackupToExternalStorage(
+      String sourcePath, String fileName) async {
+    String? targetPath;
+    try {
+      final externalDir = await getExternalStorageDirectory();
+      if (externalDir == null) return null;
+
+      final backupsDir = Directory(path.join(externalDir.path, 'backups'));
+      if (!await backupsDir.exists()) {
+        await backupsDir.create(recursive: true);
+      }
+
+      targetPath = path.join(backupsDir.path, fileName);
+      final target = await File(targetPath).open(mode: FileMode.write);
+      try {
+        await for (final chunk in File(sourcePath).openRead()) {
+          target.writeFromSync(chunk);
+        }
+      } finally {
+        await target.close();
+      }
+      return targetPath;
+    } catch (e) {
+      debugPrint('Error copying backup to external storage: $e');
+      if (targetPath != null) {
+        await _deleteFileQuietly(targetPath);
+      }
+      return null;
     }
   }
 
@@ -226,6 +292,25 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       builder: (context) => AlertDialog(
         title: const Text('导出成功'),
         content: Text('备份文件已保存：\n$savedPath'),
+        actions: [
+          ElevatedButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('确定'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showLargeBackupSavedDialog(String savedPath, int sizeBytes) {
+    final sizeMb = (sizeBytes / (1024 * 1024)).toStringAsFixed(1);
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('导出成功'),
+        content: Text(
+          '备份文件较大（$sizeMb MB），已直接保存到应用外部存储，避免占用过多内存：\n\n$savedPath\n\n可通过数据线连接电脑访问该文件。',
+        ),
         actions: [
           ElevatedButton(
             onPressed: () => Navigator.pop(context),
